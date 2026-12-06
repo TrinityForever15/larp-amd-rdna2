@@ -129,7 +129,7 @@ use crate::{ShaderError, io, ir, resource, structure};
 pub use sampler::StaticSampler;
 pub use lower::{
     HeapFirstLane, HeapNonuniform, bvh_fences_enabled, defer_pixel_discards, heap_first_lane, heap_nonuniform,
-    host_uses_wave32, set_host_amd, set_host_max_wave, set_host_rdna2,
+    host_native16, host_uses_wave32, set_host_amd, set_host_max_wave, set_host_native16, set_host_rdna2,
 };
 pub use rect::rect_list_gs;
 pub use shader::{
@@ -362,6 +362,7 @@ pub fn uniform_loads() -> bool {
 ///   128 pure loop-invariant code motion to dominating loop preheaders.
 ///   256 redundant adjacent and read-after-read `dx.op.barrier` elimination.
 ///   512 profitability-gated uniform heap handle hoisting.
+///   1024 native SM 6.2 16-bit float ops where the host supports them.
 ///   2048 merges contiguous provably non-wrapping scalar `rawBufferLoad.f32`
 ///   calls into wide loads.
 ///   4096 eliminates or narrows provably redundant `v_mul_legacy_f32`
@@ -376,6 +377,14 @@ pub fn shader_opt() -> u32 {
     }
     static PASSES: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *PASSES.get_or_init(|| parse_shader_opt(std::env::var("LARP_SHADER_OPT").ok().as_deref()))
+}
+
+/// `shader_opt()` as the shader cache keys on it: the native 16-bit bit
+/// counts only where that lowering runs (`host_native16`), so a host without
+/// it, or without `LARP_NATIVE_FP16=1`, keeps the keys it had before.
+pub fn shader_opt_key() -> u32 {
+    let passes = shader_opt();
+    if host_native16() { passes } else { passes & !bitcode::opt::NATIVE_F16 }
 }
 
 #[cfg(test)]

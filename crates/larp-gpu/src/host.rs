@@ -2117,6 +2117,26 @@ fn create() -> windows::core::Result<Host> {
             );
             larp_shader::emit::set_host_max_wave(effective_wave);
         }
+        let mut o4 = D3D12_FEATURE_DATA_D3D12_OPTIONS4::default();
+        if device
+            .CheckFeatureSupport(
+                D3D12_FEATURE_D3D12_OPTIONS4,
+                (&raw mut o4).cast(),
+                size_of_val(&o4) as u32,
+            )
+            .is_ok()
+        {
+            let native_16bit = o4.Native16BitShaderOpsSupported.as_bool();
+            let opt_in = std::env::var("LARP_NATIVE_FP16")
+                .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "on" | "yes"));
+            let enabled = native_16bit && opt_in;
+            tracing::info!(
+                native_16bit,
+                enabled,
+                "host device: native 16-bit shader ops (LARP_NATIVE_FP16)"
+            );
+            larp_shader::emit::set_host_native16(enabled);
+        }
         let messages = debug
             .then(|| device.cast::<ID3D12InfoQueue>().ok())
             .flatten();

@@ -74,11 +74,12 @@ fn build() -> &'static [u8; 32] {
         hash.update(&larp_shader::emit::view_heap_limit().to_le_bytes());
         hash.update(&larp_shader::emit::view_title_limit().to_le_bytes());
         // And whether the host runs waves of 32 (wave64 programs are made
-        // for them then), whether AMD BVH atomic fences are active, Wave32 barrier
-        // optimization, mesh LocalSize=32 folding mode, and the switches whose
-        // default is not plain on/off (`LARP_LOOP_EXIT`, `LARP_JOIN_EDGES` by
-        // Wine, `LARP_UNIFORM_LOADS` off unless `1`): their names in `SWITCHES` below see only what
-        // the environment says.
+        // for them then), whether the host uses native SM 6.2 16-bit shader ops
+        // (opt-in via `LARP_NATIVE_FP16=1`), whether AMD BVH atomic fences are
+        // active, Wave32 barrier optimization, mesh LocalSize=32 folding mode, and
+        // the switches whose default is not plain on/off (`LARP_LOOP_EXIT`,
+        // `LARP_JOIN_EDGES` by Wine, `LARP_UNIFORM_LOADS` off unless `1`): their
+        // names in `SWITCHES` below see only what the environment says.
         hash.update(&[
             u8::from(larp_shader::emit::host_uses_wave32()),
             u8::from(larp_shader::emit::bvh_fences_enabled()),
@@ -110,8 +111,13 @@ fn build() -> &'static [u8; 32] {
             hash.update(value.as_bytes());
             hash.update(&[0]);
         }
+        // Native 16-bit lowering only where it runs (`LARP_NATIVE_FP16=1` on a
+        // host that has it): elsewhere the key stays what it was without it.
+        if larp_shader::emit::host_native16() {
+            hash.update(b"native16=1");
+        }
         // And which clean-up passes ran over the translated code.
-        hash.update(&larp_shader::emit::shader_opt().to_le_bytes());
+        hash.update(&larp_shader::emit::shader_opt_key().to_le_bytes());
         *hash.finalize().as_bytes()
     })
 }
