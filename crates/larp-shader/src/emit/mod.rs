@@ -362,6 +362,8 @@ pub fn uniform_loads() -> bool {
 ///   128 pure loop-invariant code motion to dominating loop preheaders.
 ///   256 redundant adjacent and read-after-read `dx.op.barrier` elimination.
 ///   512 profitability-gated uniform heap handle hoisting.
+///   2048 merges contiguous provably non-wrapping scalar `rawBufferLoad.f32`
+///   calls into wide loads.
 ///
 /// Part of the translation: the shader cache keys on it (`larp-gpu`'s
 /// does).
