@@ -38,6 +38,11 @@ struct Queue {
     /// What the queue was given after a wait for a fence that had not been
     /// reached, in order; it runs when the fence gets there.
     held: std::sync::Mutex<VecDeque<Held>>,
+    /// Host queue fence marks (`[graphics, compute]`) inherited from a
+    /// `Wait(fence, value)` met on the host GPU timeline (#1165 part 1,
+    /// [`gpu_order_waits`]) with no held submission left to carry them: the
+    /// queue's next submission runs behind them.
+    held_after: std::sync::Mutex<[u64; 2]>,
 }
 const _: () = assert!(std::mem::offset_of!(Queue, kind) == 0x10);
 
@@ -311,6 +316,23 @@ fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// (`crate::list::detach_parts`): the waits of a part, then its host
 /// lists. [`release_held`] runs the queue's line as far as the values are
 /// there, now and whenever a submission has run.
+/// Whether a queue's wait for a title fence whose signal is already queued
+/// behind host GPU flights ([`crate::fence::pending_signal_after`]) is met at
+/// once by ordering the queue's next work behind those flights on the host GPU
+/// timeline, instead of holding it until the CPU sees the fence move
+/// (#1165 part 1). `LARP_FENCE_GPU_ORDER=0` turns it off.
+pub(crate) fn gpu_order_waits() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = !matches!(
+            std::env::var("LARP_FENCE_GPU_ORDER").ok().as_deref().map(str::trim),
+            Some("0" | "off" | "false" | "no")
+        );
+        tracing::info!(on, "queues: cross-queue fence waits ordered on the host GPU timeline (LARP_FENCE_GPU_ORDER)");
+        on
+    })
+}
+
 fn submit_cut(this: This, lists: &[This]) {
     let Some(host) = crate::host::host() else {
         return;
@@ -322,6 +344,13 @@ fn submit_cut(this: This, lists: &[This]) {
             .unwrap_or(lists.len())
     } else {
         0
+    };
+    // Marks a wait met on the host GPU timeline left for the next
+    // submission (only taken when something runs now).
+    let inherited_after = if first > 0 && crate::host::late() {
+        std::mem::take(&mut *lock(&queue(this).held_after))
+    } else {
+        [0; 2]
     };
     #[cfg(feature = "diagnostics")]
     crate::capture::op(this as usize, || {
@@ -343,7 +372,7 @@ fn submit_cut(this: This, lists: &[This]) {
         // from the title's lists (which it may reset before they have run)
         // and come back, with their tables' slots, when they are settled.
         let (taken, order) = crate::list::detach(&lists[..first]);
-        host.execute_late(taken, order, crate::queues::for_kind(queue(this).kind), [0; 2]);
+        host.execute_late(taken, order, crate::queues::for_kind(queue(this).kind), inherited_after);
     } else if first > 0 {
         let now: Vec<_> = lists[..first]
             .iter()
@@ -402,6 +431,9 @@ fn hold(this: This, what: impl FnOnce() -> Held) -> bool {
     true
 }
 
+/// Waits met on the host GPU timeline ([`gpu_order_waits`]), for the log.
+pub(crate) static GPU_ORDERED: AtomicU64 = AtomicU64::new(0);
+
 fn drain_held(all: bool, queues: &mut Vec<usize>) {
     let _ = all;
     // Whether a queue is left standing at a memory value: the last pass
@@ -424,10 +456,17 @@ fn drain_held(all: bool, queues: &mut Vec<usize>) {
             loop {
                 let met = match held.front() {
                     None => break,
-                    Some(&Held::Wait(fence, value))
-                        if crate::fence::value(fence as This) < value =>
-                    {
-                        break;
+                    Some(&Held::Wait(fence, value)) if crate::fence::value(fence as This) < value => {
+                        // Its signal may already be queued behind flights
+                        // sent to the card: then the work behind the wait
+                        // goes behind those flights on the host GPU timeline.
+                        match (crate::host::late() && gpu_order_waits())
+                            .then(|| crate::fence::pending_signal_after(fence as This, value))
+                            .flatten()
+                        {
+                            Some(after) => Some(after),
+                            None => break,
+                        }
                     }
                     Some(Held::Value(wait)) => match value_met(wait) {
                         None => {
@@ -442,7 +481,27 @@ fn drain_held(all: bool, queues: &mut Vec<usize>) {
                     break;
                 };
                 match item {
-                    Held::Wait(..) => {}
+                    Held::Wait(..) => {
+                        // Met on the host GPU timeline: what the queue runs
+                        // next goes behind those host queue fences, a held
+                        // submission or (none held) the next one given.
+                        if let Some(after) = met
+                            && after != [0; 2]
+                        {
+                            if let Some(Held::Run(_, _, behind)) = held.iter_mut().find(|h| matches!(h, Held::Run(..))) {
+                                for (b, a) in behind.iter_mut().zip(after) {
+                                    *b = (*b).max(a);
+                                }
+                            } else {
+                                // SAFETY: a live queue, as above.
+                                let mut next = lock(unsafe { &(*(q as *const Queue)).held_after });
+                                for (b, a) in next.iter_mut().zip(after) {
+                                    *b = (*b).max(a);
+                                }
+                            }
+                            GPU_ORDERED.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
                     Held::Value(_wait) => {
                         // The part behind the wait goes behind the write
                         // that meets it, on whichever host queue.
@@ -696,6 +755,7 @@ pub(crate) extern "system" fn create(
         kind: desc.kind,
         desc,
         held: Default::default(),
+        held_after: Default::default(),
     });
     object::hand_out(QUEUE, queue, iid, &QUEUE_IIDS, out)
 }
@@ -877,6 +937,11 @@ extern "system" fn signal(this: This, fence: This, value: u64) -> HRESULT {
     // Behind the submissions sent to the card and not waited for: the
     // fence is set when they are settled.
     if crate::host::late_signal(fence as usize, value) {
+        // A queue waiting for this value can now go behind it on the host
+        // GPU timeline, without waiting for the flights to land.
+        if gpu_order_waits() {
+            release_held(false, Releaser::Fence);
+        }
         return S_OK;
     }
     let _ = this;

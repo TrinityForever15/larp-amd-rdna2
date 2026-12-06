@@ -743,12 +743,9 @@ impl Layout {
         }
         // The row and depth contribute one common base to every column, so
         // the same contiguous runs repeat on every row, including mip tails.
-        thread_local! {
-            static RUNS: std::cell::RefCell<Vec<(usize, usize, usize)>> =
-                const { std::cell::RefCell::new(Vec::new()) };
-        }
-        RUNS.with(|runs| {
-            let mut runs = runs.borrow_mut();
+        // Reuse a thread-local scratch vector so detiling allocates nothing per mip.
+        RUNS_SCRATCH.with(|cell| {
+            let mut runs = cell.borrow_mut();
             runs.clear();
             let mut first_linear = 0;
             let mut first_tiled = self.column(m, 0) as usize;
@@ -763,12 +760,14 @@ impl Layout {
             }
             runs.push((first_tiled, first_linear, bytes - first_linear));
             // A mip can end partway through the last run. Check the other runs
-            // once so each row can copy them as fixed-size chunks.
+            // once so each row (or 4-row micro-tile band) can copy them as
+            // fixed-size chunks.
             let (body, last) = runs.split_at(runs.len().saturating_sub(1));
             let chunk_size = body.first().map(|run| run.2).filter(|&size| {
                 body.iter()
                     .all(|&(offset, _, len)| len == size && offset.is_multiple_of(size))
             });
+            let max_tiled_offset = body.iter().map(|&(offset, _, _)| offset).max().unwrap_or(0);
             let slab = u64::from(m.pitch)
                 * u64::from(m.rows)
                 * u64::from(self.block[2])
@@ -780,8 +779,42 @@ impl Layout {
                 } else {
                     u64::from(s) * self.slice_size + m.offset
                 };
-                for y in 0..m.height {
-                    let linear_row = z as usize * depth_pitch + y as usize * row_pitch;
+                let z_linear = z as usize * depth_pitch;
+                let mut y = 0u32;
+                if matches!(chunk_size, Some(8 | 16 | 32)) {
+                    while y + 4 <= m.height {
+                        let t_rows = [
+                            (base + self.row(m, y, inner)) as usize,
+                            (base + self.row(m, y + 1, inner)) as usize,
+                            (base + self.row(m, y + 2, inner)) as usize,
+                            (base + self.row(m, y + 3, inner)) as usize,
+                        ];
+                        let l0 = z_linear + y as usize * row_pitch;
+                        let l_rows = [l0, l0 + row_pitch, l0 + row_pitch * 2, l0 + row_pitch * 3];
+                        let handled = match chunk_size {
+                            Some(8) if t_rows.iter().all(|t| t.is_multiple_of(8)) => {
+                                copy_runs_4rows::<8, DETILE>(src, dst, body, t_rows, l_rows, max_tiled_offset)
+                            }
+                            Some(16) if t_rows.iter().all(|t| t.is_multiple_of(16)) => {
+                                copy_runs_4rows::<16, DETILE>(src, dst, body, t_rows, l_rows, max_tiled_offset)
+                            }
+                            Some(32) if t_rows.iter().all(|t| t.is_multiple_of(32)) => {
+                                copy_runs_4rows::<32, DETILE>(src, dst, body, t_rows, l_rows, max_tiled_offset)
+                            }
+                            _ => false,
+                        };
+                        if handled {
+                            for k in 0..4 {
+                                copy_runs::<0, DETILE>(src, dst, last, t_rows[k], l_rows[k]);
+                            }
+                            y += 4;
+                            continue;
+                        }
+                        break;
+                    }
+                }
+                while y < m.height {
+                    let linear_row = z_linear + y as usize * row_pitch;
                     let tiled_row = (base + self.row(m, y, inner)) as usize;
                     match chunk_size {
                         Some(8) if tiled_row.is_multiple_of(8) => {
@@ -802,11 +835,105 @@ impl Layout {
                         _ => copy_runs::<0, DETILE>(src, dst, body, tiled_row, linear_row),
                     }
                     copy_runs::<0, DETILE>(src, dst, last, tiled_row, linear_row);
+                    y += 1;
                 }
             }
         });
         Ok(())
     }
+}
+
+thread_local! {
+    static RUNS_SCRATCH: std::cell::RefCell<Vec<(usize, usize, usize)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Copies 4 consecutive rows (`y..y+4`) across a micro-tile band of equal-sized
+/// `N`-byte chunks in a single pass over `runs`, reusing each 256-byte tiled
+/// micro-tile in L1 cache 4x while keeping 4 sequential write streams
+/// write-combining friendly for D3D12 `UPLOAD` heaps.
+fn copy_runs_4rows<const N: usize, const DETILE: bool>(
+    src: &[u8],
+    dst: &mut [u8],
+    runs: &[(usize, usize, usize)],
+    t_rows: [usize; 4],
+    l_rows: [usize; 4],
+    max_tiled_offset: usize,
+) -> bool {
+    let body_bytes = runs.len().saturating_mul(N);
+    let max_t = t_rows[0].max(t_rows[1]).max(t_rows[2]).max(t_rows[3]);
+    let max_l = l_rows[0].max(l_rows[1]).max(l_rows[2]).max(l_rows[3]);
+    let (tiled_len, linear_len) = if DETILE {
+        (src.len(), dst.len())
+    } else {
+        (dst.len(), src.len())
+    };
+    let tiled_ok = max_t
+        .checked_add(max_tiled_offset)
+        .and_then(|v| v.checked_add(N))
+        .is_some_and(|end| end <= tiled_len);
+    let linear_ok = max_l
+        .checked_add(body_bytes)
+        .is_some_and(|end| end <= linear_len);
+    if !tiled_ok || !linear_ok {
+        return false;
+    }
+    if DETILE {
+        let s = src.as_ptr();
+        let d = dst.as_mut_ptr();
+        // SAFETY: upfront checked_add bounds checks verify all 4 tiled rows
+        // `[t_rows[r] + offset .. +N]` lie within `src` and all 4 linear rows
+        // `[l_rows[r] + i*N .. +N]` lie within `dst`; `src` and `dst` are
+        // distinct non-overlapping slices.
+        unsafe {
+            let mut l0 = d.add(l_rows[0]);
+            let mut l1 = d.add(l_rows[1]);
+            let mut l2 = d.add(l_rows[2]);
+            let mut l3 = d.add(l_rows[3]);
+            let s0 = s.add(t_rows[0]);
+            let s1 = s.add(t_rows[1]);
+            let s2 = s.add(t_rows[2]);
+            let s3 = s.add(t_rows[3]);
+            for &(offset, _, _) in runs {
+                std::ptr::copy_nonoverlapping(s0.add(offset), l0, N);
+                std::ptr::copy_nonoverlapping(s1.add(offset), l1, N);
+                std::ptr::copy_nonoverlapping(s2.add(offset), l2, N);
+                std::ptr::copy_nonoverlapping(s3.add(offset), l3, N);
+                l0 = l0.add(N);
+                l1 = l1.add(N);
+                l2 = l2.add(N);
+                l3 = l3.add(N);
+            }
+        }
+    } else {
+        let s = src.as_ptr();
+        let d = dst.as_mut_ptr();
+        // SAFETY: upfront checked_add bounds checks verify all 4 linear rows
+        // `[l_rows[r] + i*N .. +N]` lie within `src` and all 4 tiled rows
+        // `[t_rows[r] + offset .. +N]` lie within `dst`; `src` and `dst` are
+        // distinct non-overlapping slices.
+        unsafe {
+            let mut l0 = s.add(l_rows[0]);
+            let mut l1 = s.add(l_rows[1]);
+            let mut l2 = s.add(l_rows[2]);
+            let mut l3 = s.add(l_rows[3]);
+            let d0 = d.add(t_rows[0]);
+            let d1 = d.add(t_rows[1]);
+            let d2 = d.add(t_rows[2]);
+            let d3 = d.add(t_rows[3]);
+            for &(offset, _, _) in runs {
+                std::ptr::copy_nonoverlapping(l0, d0.add(offset), N);
+                std::ptr::copy_nonoverlapping(l1, d1.add(offset), N);
+                std::ptr::copy_nonoverlapping(l2, d2.add(offset), N);
+                std::ptr::copy_nonoverlapping(l3, d3.add(offset), N);
+                l0 = l0.add(N);
+                l1 = l1.add(N);
+                l2 = l2.add(N);
+                l3 = l3.add(N);
+            }
+        }
+    }
+    true
 }
 
 fn copy_run<const DETILE: bool>(
@@ -1096,6 +1223,120 @@ mod tests {
             let mut round = vec![0u8; linear.len()];
             layout.detile(&tiled, 0, 0, &mut round, row_pitch, depth_pitch).unwrap();
             assert_eq!(round, linear);
+        }
+    }
+}
+
+#[cfg(test)]
+mod pack_b_detile_tests {
+    use super::*;
+
+    fn reference_detile(
+        layout: &Layout,
+        tiled: &[u8],
+        mip: u32,
+        slice: u32,
+        linear: &mut [u8],
+        row_pitch: usize,
+        depth_pitch: usize,
+    ) {
+        let m = &layout.mips[mip as usize];
+        let n = layout.desc.element_bytes as usize;
+        let first = if layout.desc.dimension == Dimension::Tex3d { 0 } else { slice };
+        for z in 0..m.depth {
+            for y in 0..m.height {
+                for x in 0..m.width {
+                    let src_off = layout.offset(mip, x, y, first + z).unwrap() as usize;
+                    let dst_off = z as usize * depth_pitch + y as usize * row_pitch + x as usize * n;
+                    linear[dst_off..dst_off + n].copy_from_slice(&tiled[src_off..src_off + n]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn four_row_detile_and_tile_match_scalar_reference_bit_exact() {
+        let swizzles = [
+            Swizzle::LINEAR,
+            Swizzle::SW_256B_S,
+            Swizzle::SW_256B_D,
+            Swizzle::SW_4KB_S,
+            Swizzle::SW_4KB_D,
+            Swizzle::SW_64KB_S,
+            Swizzle::SW_64KB_D,
+        ];
+        let shapes = [
+            // Power-of-two (exercises 4-row micro-tile band path across all mips)
+            (Dimension::Tex2d, 128, 64, 1, 8),
+            // Non-power-of-two & non-multiple-of-4 heights (exercises 4-row + trailing rows + last run)
+            (Dimension::Tex2d, 73, 29, 1, 6),
+            (Dimension::Tex2d, 19, 7, 2, 4),
+            (Dimension::Tex2d, 5, 3, 1, 3),
+            // 3D texture
+            (Dimension::Tex3d, 32, 20, 6, 4),
+        ];
+
+        for &swizzle in &swizzles {
+            for &elem in &[1u32, 2, 4, 8, 16] {
+                for &(dim, width, height, depth, mips) in &shapes {
+                    let desc = Desc {
+                        dimension: dim,
+                        width,
+                        height,
+                        depth,
+                        mips,
+                        element_bytes: elem,
+                        block: 1,
+                        samples: 1,
+                        swizzle,
+                    };
+                    let Ok(layout) = Layout::new(&desc) else { continue };
+                    if !layout.addressable() {
+                        continue;
+                    }
+
+                    // Fill tiled memory with deterministic non-repeating bytes.
+                    let tiled: Vec<u8> = (0..layout.size as usize)
+                        .map(|i| ((i.wrapping_mul(131) ^ (i >> 7).wrapping_mul(17) ^ 0xA5) & 0xFF) as u8)
+                        .collect();
+
+                    let slices = if dim == Dimension::Tex3d { 1 } else { depth };
+                    for mip in 0..layout.mips.len() as u32 {
+                        let m = &layout.mips[mip as usize];
+                        let row_bytes = m.width as usize * elem as usize;
+                        // Pad row_pitch to 256 bytes like D3D12 upload footprints.
+                        let row_pitch = row_bytes.next_multiple_of(256);
+                        let depth_pitch = row_pitch * m.height as usize;
+                        let total_linear = depth_pitch * m.depth as usize;
+
+                        for slice in 0..slices {
+                            let mut fast = vec![0xCCu8; total_linear];
+                            let mut reference = vec![0xCCu8; total_linear];
+
+                            layout
+                                .detile(&tiled, mip, slice, &mut fast, row_pitch, depth_pitch)
+                                .expect("fast detile");
+                            reference_detile(&layout, &tiled, mip, slice, &mut reference, row_pitch, depth_pitch);
+                            assert_eq!(
+                                fast, reference,
+                                "detile mismatch swizzle={swizzle:?} elem={elem} dim={dim:?} {width}x{height}x{depth} mip={mip} slice={slice}"
+                            );
+
+                            // Verify tile() round-trip back into tiled memory.
+                            let mut retiled = vec![0u8; layout.size as usize];
+                            layout
+                                .tile(&mut retiled, mip, slice, &fast, row_pitch, depth_pitch)
+                                .expect("fast tile");
+                            let mut roundtrip = vec![0xCCu8; total_linear];
+                            reference_detile(&layout, &retiled, mip, slice, &mut roundtrip, row_pitch, depth_pitch);
+                            assert_eq!(
+                                roundtrip, reference,
+                                "tile round-trip mismatch swizzle={swizzle:?} elem={elem} dim={dim:?} {width}x{height}x{depth} mip={mip} slice={slice}"
+                            );
+                        }
+                    }
+                }
+            }
         }
     }
 }

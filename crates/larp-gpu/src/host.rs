@@ -5720,7 +5720,14 @@ pub(crate) fn late_signal(fence: usize, value: u64) -> bool {
     if line.line.is_empty() && !line.settling {
         return false;
     }
+    let mut after = [0u64; 2];
+    for item in &line.line {
+        if let Late::Run(f) = item {
+            after[f.queue] = after[f.queue].max(f.fence);
+        }
+    }
     line.line.push(Late::Signal(fence, value));
+    crate::fence::note_pending_signal(fence as crate::object::This, value, after);
     LATE_STATS[14].fetch_add(1, Ordering::Relaxed);
     drop(line);
     // A signal alone (behind a settle under way) has no flight to wake
