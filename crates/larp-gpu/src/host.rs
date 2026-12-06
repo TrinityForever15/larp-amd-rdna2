@@ -444,6 +444,21 @@ fn copy_runs_core(n: usize, get: impl Fn(usize) -> (usize, u64, u64)) -> Vec<Vec
                     state[b.3 as usize] = 2;
                     any_clustered = true;
                 }
+            } else if !any_zero
+                && items[start].1 == items[end - 1].1
+                && max_end != u64::MAX
+                && items[start..end].iter().all(|item| item.2 == max_end)
+            {
+                // Sorted starts agree at both ends, and every write ends at
+                // max_end. Only the last input write survives. The sort is
+                // unstable, so take the greatest original index explicitly.
+                let mut last = 0;
+                for &(_, _, _, idx) in &items[start..end] {
+                    state[idx as usize] = 0;
+                    last = last.max(idx as usize);
+                }
+                state[last] = 1;
+                kept_count -= clen - 1;
             } else {
                 let cluster = &mut items[start..end];
                 cluster.sort_unstable_by(|a, b| b.3.cmp(&a.3));
@@ -543,6 +558,25 @@ fn copy_runs_core(n: usize, get: impl Fn(usize) -> (usize, u64, u64)) -> Vec<Vec
 #[cfg(test)]
 mod copy_runs_tests {
     use super::*;
+
+    #[test]
+    fn repeated_copy_spans_keep_the_last_input_index() {
+        let mut batch = Vec::new();
+        for _ in 0..32 {
+            batch.extend([(1, 12, 7), (2, 12, 7), (1, 19, 7)]);
+        }
+        let runs = copy_runs_core(batch.len(), |i| batch[i]);
+        assert_eq!(runs, vec![vec![93, 94, 95]]);
+        assert_eq!(runs, copy_runs_ref(&batch));
+
+        // A shorter write at the same start, a partial overlap, and
+        // an empty span must retain the general planner's semantics.
+        for tail in [(1, 12, 5), (1, 18, 3), (1, 19, 0)] {
+            batch.push(tail);
+            assert_eq!(copy_runs_core(batch.len(), |i| batch[i]), copy_runs_ref(&batch));
+            batch.pop();
+        }
+    }
 
     fn copy_runs_ref(copies: &[(usize, u64, u64)]) -> Vec<Vec<usize>> {
         if copies.is_empty() {
