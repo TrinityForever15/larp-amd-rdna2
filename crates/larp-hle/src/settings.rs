@@ -277,6 +277,20 @@ fn monitor_size() -> Option<(u32, u32)> {
     })
 }
 
+fn parse_field_env(s: &Setting, text: &str) -> Option<f64> {
+    let t = text.trim();
+    s.choices
+        .iter()
+        .find(|c| c.text.eq_ignore_ascii_case(t))
+        .map(|c| c.value)
+        .or_else(|| {
+            t.parse::<u32>()
+                .ok()
+                .filter(|r| (1..=1000).contains(r))
+                .map(f64::from)
+        })
+}
+
 /// The environment's value for `s`, if a variable fixes it.
 fn env(s: &Setting) -> Option<(String, f64)> {
     let var = s.env?;
@@ -301,12 +315,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             .parse::<f64>()
             .ok()
             .filter(|v| (0.33..=1.0).contains(v)),
-        Target::Field { .. } => text
-            .trim()
-            .parse::<u32>()
-            .ok()
-            .filter(|r| (1..=1000).contains(r))
-            .map(f64::from),
+        Target::Field { .. } => parse_field_env(s, &text),
         // One of the option's own values, by its text, or its number; off
         // also leaves the title's upscaler unhooked
         // (`larp_gpu::dlss::wanted`).
@@ -1152,7 +1161,7 @@ fn thread() -> String {
 mod tests {
     use larp_game::settings::{SETTINGS, Target, size_of};
 
-    use super::{effective_block_value, legacy_ui_size, parse};
+    use super::{effective_block_value, legacy_ui_size, parse, parse_field_env};
 
     #[test]
     fn output_size_parses_exact_and_shorthand_presets() {
@@ -1195,5 +1204,23 @@ mod tests {
         assert_eq!(effective_block_value("taa", None, true, true), None);
         // Other settings are unaffected.
         assert_eq!(effective_block_value("sharpen", None, true, false), None);
+    }
+
+    #[test]
+    fn field_env_parses_choice_text_case_insensitively_and_numeric_frame_rate() {
+        let by_key = |key: &str| SETTINGS.iter().find(|s| s.key == key).expect(key);
+        let bvh = by_key("bvh_quality");
+        assert_eq!(parse_field_env(bvh, "low"), Some(0.0));
+        assert_eq!(parse_field_env(bvh, " HIGH "), Some(2.0));
+        assert_eq!(parse_field_env(bvh, "invalid"), None);
+
+        let rt_dyn = by_key("rt_dynamic_shadows");
+        assert_eq!(parse_field_env(rt_dyn, "off"), Some(0.0));
+        assert_eq!(parse_field_env(rt_dyn, "ON"), Some(1.0));
+
+        let fps = by_key("frame_rate");
+        assert_eq!(parse_field_env(fps, "120"), Some(120.0));
+        assert_eq!(parse_field_env(fps, " 240 "), Some(240.0));
+        assert_eq!(parse_field_env(fps, "0"), None);
     }
 }
