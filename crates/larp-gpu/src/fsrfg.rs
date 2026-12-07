@@ -80,6 +80,90 @@ const REGISTER_UI_RESOURCE: u64 = 0x30002;
 const CREATE_SWAP_CHAIN: u64 = 0x30006;
 const WAIT_FOR_PRESENTS: u64 = 0x30007;
 const SWAP_CHAIN_VERSION: u64 = 0x3000b;
+/// `FFX_API_CONFIGURE_DESC_TYPE_FRAMEGENERATIONSWAPCHAIN_KEYVALUE_DX12`.
+const SWAP_CHAIN_KEY_VALUE: u64 = 0x30008;
+/// `FFX_API_CONFIGURE_FG_SWAPCHAIN_KEY_FRAMEPACINGTUNING`: `ptr` is a [`PacingTuning`].
+const KEY_FRAME_PACING_TUNING: u64 = 2;
+
+/// `ffxConfigureDescFrameGenerationSwapChainKeyValueDX12`.
+#[repr(C)]
+struct KeyValue {
+    header: Header,
+    key: u64,
+    u64: u64,
+    ptr: *mut c_void,
+}
+
+/// `FfxApiSwapchainFramePacingTuning` (SDK defaults: 0.1 ms, 0.1, no hybrid
+/// spin, 2, spinning on fences).
+#[repr(C)]
+struct PacingTuning {
+    safety_margin_ms: f32,
+    variance_factor: f32,
+    allow_hybrid_spin: bool,
+    hybrid_spin_time: u32,
+    allow_wait_for_single_object_on_fence: bool,
+}
+
+const _: () = assert!(size_of::<KeyValue>() == 40);
+const _: () = assert!(size_of::<PacingTuning>() == 20);
+
+/// `LARP_FSR_FG_NO_SPIN=1` (off by default): the AMD swap
+/// chain's threads wait on its fences (WaitForSingleObject) and sleep
+/// between short spins instead of spinning (an xperf of 1.3.1 found its
+/// interpolation and presenter threads polling QueryPerformanceCounter,
+/// 0.72 of a core; ReVictory's 4K trace had them at 93% and 54% of a core).
+/// Port of ReVictory community-next f3b48151 (VICTORY_FSR_FRAMEGEN_NO_SPIN).
+/// On a Xeon E5-2696 v3 it freed ~1 core at the same frame rate.
+fn no_spin() -> bool {
+    std::env::var_os("LARP_FSR_FG_NO_SPIN").is_some_and(|v| v == "1")
+}
+
+/// What the swap chain was last told: 0 nothing (its defaults), 1 spin, 2 wait.
+static PACING_SENT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+/// What the switch asks now (1 spin, 2 wait).
+static PACING_WANT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// The switch, read once.
+fn pacing_switch() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| PACING_WANT.store(if no_spin() { 2 } else { 1 }, Relaxed));
+}
+
+/// Tells the swap chain `handle` the pacing the switch asks, if it changed.
+fn pacing(handle: &mut ffx::Context) {
+    let want = PACING_WANT.load(Relaxed);
+    let sent = PACING_SENT.load(Relaxed);
+    // Never told and asked to spin: its defaults spin already.
+    if want == 0 || want == sent || (sent == 0 && want == 1) {
+        return;
+    }
+    let Some(api) = ffx::api(ffx::Library::Amd) else {
+        return;
+    };
+    let wait = want == 2;
+    let mut tuning = PacingTuning {
+        safety_margin_ms: 0.1,
+        variance_factor: 0.1,
+        allow_hybrid_spin: wait,
+        hybrid_spin_time: 2,
+        allow_wait_for_single_object_on_fence: wait,
+    };
+    let kv = KeyValue {
+        header: Header::new(SWAP_CHAIN_KEY_VALUE),
+        key: KEY_FRAME_PACING_TUNING,
+        u64: 0,
+        ptr: (&raw mut tuning).cast(),
+    };
+    // SAFETY: the live swap chain context; the tuning is read during the call.
+    let code = unsafe { (api.configure)(handle, &kv.header) };
+    PACING_SENT.store(want, Relaxed);
+    if code == OK {
+        tracing::info!(wait, "FSR proxy: swap chain pacing set (threads wait instead of spinning: {wait}; LARP_FSR_FG_NO_SPIN)");
+    } else {
+        tracing::warn!(code, "FSR proxy: the swap chain refused the pacing tuning");
+    }
+}
 
 /// `FfxApiUiCompositionFlags`: premultiplied alpha + internal UI double-buffering
 /// (safe with `allow_async = true` because AMD copies the UI texture on `gameQueue`).
@@ -525,6 +609,8 @@ impl Proxy {
         let chain = unsafe { IDXGISwapChain4::from_raw(output) }.cast().ok()?;
         let provider = ffx::provider(ffx::Library::Amd, &mut proxy.handle).unwrap_or(ver_name);
         tracing::info!(%provider, "FSR proxy: AMD swap chain enabled");
+        pacing_switch();
+        pacing(&mut proxy.handle);
         Some((chain, proxy))
     }
 
@@ -547,6 +633,7 @@ impl Proxy {
             self.generator = Some((key, context));
         }
         self.armed = true;
+        pacing(&mut self.handle);
         self.generator.as_ref().unwrap().1.prepare(list, f, true)?;
         Ok(())
     }
