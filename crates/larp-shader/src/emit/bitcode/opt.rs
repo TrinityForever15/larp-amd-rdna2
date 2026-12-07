@@ -58,7 +58,7 @@
 //! the translation and so of the shader cache's key.
 
 use std::collections::{HashMap, HashSet};
-use std::hash::{Hash, Hasher};
+use std::hash::Hash;
 
 use super::{
     Attr, Bin, Cast, Const, Func, MdDef, Module, Op, Term, Ty, TypeDef, V, for_each_operand, pred,
@@ -2851,7 +2851,7 @@ impl Module {
         let effects = self.effects();
         let n_insts = self.insts.len();
         let mut bad_use = vec![false; n_insts];
-        let mut extract0_users: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
+        let mut extract0_users: HashMap<u32, Vec<u32>> = HashMap::default();
 
         for b in 0..self.blocks.len() {
             for &p in &self.blocks[b].phis {
@@ -2994,13 +2994,13 @@ impl Module {
                 continue;
             }
             let body = self.blocks[b].body.clone();
-            let mut pos_in_block: FxHashMap<u32, usize> = FxHashMap::default();
+            let mut pos_in_block: HashMap<u32, usize> = HashMap::default();
             for (pos, &inst_id) in body.iter().enumerate() {
                 pos_in_block.insert(inst_id, pos);
             }
 
             let mut deleted: HashSet<u32> = HashSet::new();
-            let mut placed_before: FxHashMap<u32, usize> = FxHashMap::default();
+            let mut placed_before: HashMap<u32, usize> = HashMap::default();
             let mut block_changed = false;
 
             let mut seg_start = 0usize;
@@ -3012,8 +3012,8 @@ impl Module {
                     seg_end += 1;
                 }
 
-                let mut groups: FxHashMap<(V, Option<V>, Option<V>), Vec<RawLoadInfo>> =
-                    FxHashMap::default();
+                let mut groups: HashMap<(V, Option<V>, Option<V>), Vec<RawLoadInfo>> =
+                    HashMap::default();
                 for pos in seg_start..seg_end {
                     let inst_id = body[pos];
                     if bad_use[inst_id as usize] || !extract0_users.contains_key(&inst_id) {
@@ -3168,7 +3168,7 @@ impl Module {
             }
 
             if block_changed {
-                let mut buckets: FxHashMap<usize, Vec<(usize, u32)>> = FxHashMap::default();
+                let mut buckets: HashMap<usize, Vec<(usize, u32)>> = HashMap::default();
                 for (&inst_id, &target_pos) in &placed_before {
                     if !deleted.contains(&inst_id)
                         && let Some(&orig_pos) = pos_in_block.get(&inst_id)
@@ -3246,8 +3246,9 @@ impl Module {
             })
             .collect()
     }
+}
 
-
+impl Module {
     fn float_bits_k(&self, v: V) -> Option<u32> {
         let V::Const(i) = v else { return None };
         let (_, Const::Float(bits)) = &self.consts[i as usize] else {
