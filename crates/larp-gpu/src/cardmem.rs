@@ -313,6 +313,36 @@ pub(crate) fn share_pool() -> bool {
     })
 }
 
+/// Whether the small host copies are packed into heaps they share
+/// (`crate::copyheaps`): on an AMD card whose budget is under
+/// [`SHARE_UNDER`] ([`packs_on`]), where a committed buffer of 64 KiB takes
+/// 256 KiB. Packing saves memory and nothing else, so other cards make each
+/// copy committed. `LARP_PACK_COPIES=1` or `0` says it for the run, whatever
+/// the card.
+pub(crate) fn pack_copies() -> bool {
+    static ASKED: std::sync::LazyLock<Option<bool>> =
+        std::sync::LazyLock::new(|| match std::env::var("LARP_PACK_COPIES").as_deref() {
+            Ok("1") => Some(true),
+            Ok("0") => Some(false),
+            _ => None,
+        });
+    // By the first figures there are, and then for the run, as
+    // [`share_pool`].
+    static BY_CARD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    ASKED.unwrap_or_else(|| match BY_CARD.get() {
+        Some(&pack) => pack,
+        None => figures().is_some_and(|f| {
+            *BY_CARD.get_or_init(|| packs_on(crate::host::host().is_some_and(|h| h.is_amd()), f.budget))
+        }),
+    })
+}
+
+/// [`pack_copies`]' rule by the card: an AMD card's, with a budget under
+/// [`SHARE_UNDER`].
+fn packs_on(amd: bool, budget: u64) -> bool {
+    amd && budget < SHARE_UNDER
+}
+
 /// The budget under which the alias pool's host copies share memory
 /// ([`share_pool`]): as a Series S, with a host copy each, the layer held
 /// 9.4 to 9.7 GB on the card. (The system's budget is under the card's
@@ -399,7 +429,7 @@ pub(crate) fn line(a: &crate::hostmem::Account, kept: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Figures, SPARES_ROOM, SPARES_SMALL_ROOM, SPARES_SMALL_TIGHT, SPARES_TIGHT, spare_blocks};
+    use super::{Figures, SPARES_ROOM, SPARES_SMALL_ROOM, SPARES_SMALL_TIGHT, SPARES_TIGHT, spare_blocks, packs_on};
 
     const GB: u64 = 1 << 30;
 
@@ -447,5 +477,18 @@ mod tests {
         let f8 = figures(8 * GB, 6 * GB);
         assert_eq!(spare_blocks(f8), SPARES_SMALL_ROOM);
         assert_eq!(spare_blocks(figures(8 * GB, f8.unwrap().target() + 1)), SPARES_SMALL_TIGHT);
+    }
+
+    #[test]
+    fn copies_are_packed_only_on_an_amd_card_short_of_memory() {
+        let gb = |n: u64| n << 30;
+        // An 8 GB AMD card (a budget of about 6.5 to 7.4 GB): packed.
+        assert!(packs_on(true, gb(6) + (512 << 20)));
+        assert!(packs_on(true, gb(10) - 1));
+        // A larger AMD card, and any other vendor's: as before.
+        assert!(!packs_on(true, gb(10)));
+        assert!(!packs_on(true, gb(15)));
+        assert!(!packs_on(false, gb(6)));
+        assert!(!packs_on(false, gb(23)));
     }
 }
