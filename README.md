@@ -29,7 +29,7 @@ Series S profile, 1080p, FSR Quality + FSR frame generation 2×. Fixed save poin
 
 | Release | Average | Median frame | 99th percentile | Notes |
 |---|---|---|---|---|
-| **1.3.1** (current) | **34.2 fps** | 28.9 ms | 31.6 ms | Ray tracing off, the new default |
+| **1.3.1** (current) | **34.2 fps** | 28.9 ms | 31.6 ms | Ray tracing off, the new default; measured on our local build (same fix, later commits) |
 | 1.3 | 30.8 fps | 32.5 ms | 35.9 ms | Ray tracing on |
 
 Earlier, in other scenes: 1.2 measured 29.2–31.1 fps (+1.6 to +2.3 fps over 1.1) and cut free heap
