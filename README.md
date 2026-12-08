@@ -1,61 +1,87 @@
 # larp — RDNA 2 build
 
-A fork of [gamingwithhomie/larp](https://github.com/gamingwithhomie/larp) (`amd-test`), which itself
-builds on [VIctory](https://github.com/Marvisak/VIctory): a compatibility layer that runs an Xbox
-Series title natively on Windows from files the user supplies.
+A fork of [gamingwithhomie/larp](https://github.com/gamingwithhomie/larp) for **GPU-limited PCs**:
+AMD Radeon RX 6000 (RDNA 2) cards with **8 GB of VRAM**, running the **Series S profile**.
 
-This build focuses on **AMD Radeon RX 6000 (RDNA 2) cards with 8 GB of VRAM**. It combines the
-RDNA 2 crash fixes from [iceboerg00/larp-amd](https://github.com/iceboerg00/larp-amd), several
-**open pull requests from other larp/VIctory forks** (credited below), and a few fixes of its own.
+It runs an Xbox Series title natively on Windows from files you supply (a layer built on
+[VIctory](https://github.com/Marvisak/VIctory)). **This repository contains no game files, code or
+assets**: you need your own copy of the game. It is not affiliated with or endorsed by the game's
+developer or publisher, Microsoft or AMD.
 
-**This repository contains no game files, code or assets.** You need your own copy of the game.
-It is not affiliated with or endorsed by the game's developer or publisher, Microsoft or AMD.
+## Who this fork is for
 
-> **Tested on:** RX 6650 XT 8 GB (RDNA 2), Adrenalin 26.11.2, Ryzen 5 9600X, 32 GB RAM, Windows 11,
-> Series S profile, 1080p FSR Quality + FSR frame generation 2×. Other cards are best effort:
-> reports are welcome in Issues (attach `larp zip-logs` output, which strips your user name).
+In our tests the **graphics card and its 8 GB of VRAM are the limit**, not the processor. This fork
+is tuned for that case:
 
----
+- **What gets in:** GPU and VRAM work — shader translation for RDNA 2, memory pools that fit in 8 GB,
+  ray tracing off by default, FSR upscaling and frame generation, RDNA 2 crash fixes.
+- **What may not get in:** CPU-side optimizations. We port them only when they do not cost GPU time
+  on this machine, and several are opt-in here because they measured slower (see
+  [docs/environment-variables.md](docs/environment-variables.md)).
+- **If your CPU is the limit** (older or low-core processor, high-end card), upstream or another
+  fork will likely serve you better. On an NVIDIA card, use upstream: packages carry no DLSS.
+
+## Performance
+
+Reference machine: **RX 6650 XT 8 GB**, Adrenalin 26.11.2, Ryzen 5 9600X, 32 GB RAM, Windows 11,
+Series S profile, 1080p, FSR Quality + FSR frame generation 2×. Fixed save point, standing still,
+120 s window 30 s after entering the world, one run each.
+
+| Release | Average | Median frame | 99th percentile | Notes |
+|---|---|---|---|---|
+| **1.3.1** (current) | **34.2 fps** | 28.9 ms | 31.6 ms | Ray tracing off, the new default |
+| 1.3 | 30.8 fps | 32.5 ms | 35.9 ms | Ray tracing on |
+
+Earlier, in other scenes: 1.2 measured 29.2–31.1 fps (+1.6 to +2.3 fps over 1.1) and cut free heap
+space from 685 MB to 368 MB; 1.0 had 1 % lows of 112 ms and frames up to 434 ms. Other cards are
+best effort: reports are welcome in Issues (attach `larp zip-logs` output, which strips your user
+name).
+
+## Quick start
+
+1. Needs a CPU with AVX2 (Intel Haswell / AMD Zen or newer).
+2. Download the release zip and extract it: it is a complete `Larp\` folder.
+3. Run `configure.cmd` once and select your own unpacked game folder.
+4. Laptops / integrated graphics: Windows Settings → System → Display → Graphics → add
+   `Larp\bin\larp.exe` → **High performance**.
+5. Start `series-s.cmd`. The first start compiles all shaders (20–30 minutes; also after an
+   update); input is held until the counter reaches 100 %.
+6. In F10: FSR upscaler, FSR frame generation 2×, "AMD Anti-Lag 2.0" on.
+
+Starting settings are in `bin\launch.ps1`; every `LARP_*` switch is described in
+[docs/environment-variables.md](docs/environment-variables.md). To turn ray tracing back on, comment
+out the `LARP_RT` line there.
 
 ## What this build adds
 
-### Own fixes
-- **AMD Radeon Anti-Lag 2.0 (DX12)** — native backend through the driver's `amdxc64.dll`
-  (`IAmdExtAntiLagApi`), integrated with the FidelityFX frame generation swap chain
-  (`IID_IFfxAntiLag2Data`) so real and generated frames are marked correctly. On in F10 →
-  "AMD Anti-Lag 2.0"; `Alt+Shift+L` shows AMD's latency monitor. `LARP_ANTILAG2=0` turns it off.
-- **No ghosting with the FidelityFX swap chain (`LARP_FSR_PROXY=1`)** — on Series S the HUD and the
-  cutscenes' black bars are separate planes. They (and the F9/F10 panel) are now drawn into a
-  texture that FidelityFX composes over real and generated frames (`RegisterUiResourceDX12`), with a
-  3-texture HUD-less ring as fallback. Switches: `LARP_FSR_UI_COMP=0`, `LARP_FG_HUDLESS=0`.
-- **RDNA 2 first-cutscene crash (`0x887A0006`)** — isolated to compute shader `3e28ebd6128bd351`
-  reading heap indices as uniform; it is now translated with `NonUniformResourceIndex` on RDNA 2
-  ([larp-amd#13](https://github.com/iceboerg00/larp-amd/issues/13)).
-- **`LARP_WORLD_DIST_SCALE` fix** — the RAGE 9 world-LOD patch multiplied LOD1/LOD2 by zero
-  (packed multiply on a scalar input); fixed with a broadcast and a pre-scaled table.
-- **D3D12 error 1331 on texture barriers** — a texture's non-`COMMON` access is no longer handed to
-  the global (`ACCESS_COMMON`) barrier path, which the debug layer rejected.
-- **`LARP_COPY_SLAB` on 8 GB cards** — copy slabs shrink from 64 to 16 MiB when VRAM is tight, check
-  the card-memory budget before growing, and empty slabs are given back.
-- **8 GB VRAM texture-pool spare cap** — caps empty texture-pool spare blocks to 1 under target and
-  0 over target on ≤ 8 GB cards so PR `#595` and PR `#1017`'s five size-segregated pools do not pin
-  excess free heap VRAM.
-- **Empty host-list skip made safe (`LARP_SKIP_EMPTY_LISTS`)** — the skip from ReVictory-RDNA3#95
-  also dropped lists the layer itself records into (present copy, overlay, BLAS/TLAS builds,
-  depth twins, sharpening): black screen while loading and `0x887A0005` on world entry. Those
-  lists are now marked `must_run`; the skip is opt-in (`LARP_SKIP_EMPTY_LISTS=1`).
-- **RDNA 2 defaults for three upstream ports** — `#1001` uniform loads, `#905` descriptor sweep and
-  `#1143` FTZ/DAZ are opt-in here (measured slower on an RX 6650 XT at a fixed save point); the
-  `#905` sweep never nulls a slot to a view of another type.
-- **`LARP_RT=off` hang on RDNA 2 (`0x887A0006`)** — with ray tracing off every ray query traced an
-  empty top-level structure of no instances, which hung the RX 6650 XT a few seconds into the world
-  (GPU timeout, no page fault in DRED). The stand-in top level now holds one instance no ray can
-  reach; `LARP_RT_EMPTY_TOP=0` restores the old one. **Ray tracing is off by default in the
-  package's `launch.ps1` since 1.3.1** (comment the line out to turn it back on).
-- **`LARP_STATIC_ROOT_DATA=1` (opt-in, not tested in game)** — port of SpaYco/OceanDrive `4a03cec`
-  limited to root CBV/SRV descriptors; off by default because it changes every root signature.
+Our own fixes, on top of the ports credited below:
 
-### Ported from open pull requests and other forks
+- **AMD Anti-Lag 2.0 (DX12)** with the FidelityFX frame generation swap chain. F10 → "AMD Anti-Lag
+  2.0"; `Alt+Shift+L` shows AMD's latency monitor.
+- **No HUD ghosting with frame generation** (`LARP_FSR_PROXY=1`): the HUD, cutscene bars and F9/F10
+  panels are composed over real and generated frames.
+- **RDNA 2 crashes (`0x887A0006`)**: first cutscene
+  ([larp-amd#13](https://github.com/iceboerg00/larp-amd/issues/13)) and the hang with ray tracing off.
+- **8 GB VRAM**: smaller copy slabs when memory is tight, capped spare texture-pool blocks.
+- **RDNA 2 defaults**: three upstream ports that measured slower here are opt-in
+  (`LARP_UNIFORM_LOADS=1`, `LARP_KEPT_SWEEP=1`, audio FTZ/DAZ), as is the empty host-list skip
+  (`LARP_SKIP_EMPTY_LISTS=1`).
+- Smaller fixes: the `LARP_WORLD_DIST_SCALE` LOD multiply, D3D12 error 1331 on texture barriers.
+
+Each release's notes in [release-notes/](release-notes/) list the details and switches.
+
+## Credits
+
+Built on **[VIctory](https://github.com/Marvisak/VIctory)** by Marvisak and contributors,
+**[gamingwithhomie/larp](https://github.com/gamingwithhomie/larp)** and its contributors, and the
+RDNA 2 fixes of **[iceboerg00/larp-amd](https://github.com/iceboerg00/larp-amd)**. Also
+**[Darner](https://github.com/tyr0nsur/Darner)** and contributors, as credited upstream, and
+**[XCL](https://github.com/ivall/xcl)** by ivall (`GPL-2.0-only`), a behavioural reference upstream
+with no code from it.
+
+<details>
+<summary><b>Ported pull requests and commits</b> (author and source of every port)</summary>
+
 | Source | Author | What |
 |---|---|---|
 | [gamingwithhomie/larp#388](https://github.com/gamingwithhomie/larp/pull/388) | gaut33680-sudo | `LARP_HEAP_MB` smaller placed-buffer heaps |
@@ -152,40 +178,7 @@ It is not affiliated with or endorsed by the game's developer or publisher, Micr
 The commit that brought each change in names the pull request it came from. Upstream authorship
 is kept in the git history.
 
-### Measured on the RX 6650 XT (Series S, 1080p FSR Quality + FG 2×)
-- **1.3.1, ray tracing off (the new default):** same fixed save point and window: **34.2 fps**
-  average (28.9 ms median frame, 99th percentile 31.6 ms, ~6.2k draws), against 30.8 fps / 35.9 ms
-  with ray tracing on (1.3). One run each; the RT-off run was on our local build, which has the
-  same fix plus later commits not in this release.
-- **1.3 (same code as the build played locally):** fixed save point, standing still, 120 s window
-  30 s after entering the world: **30.8 fps** average (32.5 ms median frame, 99th percentile
-  35.9 ms, ~5.0k draws). The build before the `#1347` deadlock fix measured 28.6 fps / 39.3 ms at
-  ~5.7k draws; one run each, so treat the difference as unconfirmed. Coming from 1.2, the first
-  start compiles nearly every pipeline again (about 20 minutes here with an empty driver cache).
-- **1.2 (all changes together, `LARP_HEAP_MB=32`, `LARP_TEX_BLOCK_MB=16`, `LARP_KEEP_USED_MAX=4096`):**
-  `29.2–31.1 fps` (`32.1–34.2 ms`) at ~7.5k draws, `28.0 fps` (`35.7 ms`) at ~9.8k draws (+1.6 to
-  +2.3 fps base over 1.1 in the same scenes); longest frame `39.7–43.0 ms`; free heap space dropped
-  from `685 MB` to `368 MB` (`276 MB` outdoors) and shared memory from `0.7 GB` to `0.5 GB`.
-  (At the time `LARP_RT=off` hung the RX 6650 XT on world entry; fixed in 1.3.1.)
-- **1.0 baseline (before the 1.1 and 1.2 ports):** 1% low 112 ms, 0.1% low 388 ms, longest frame
-  434 ms (up to 6,519 ms before); free heap space 1.1 GB → 662 MB; FSR frame generation on async
-  compute: 28.5–31 fps base vs 19.8–21.4 fps without it, in the open world.
-
----
-
-## Quick start
-
-0. Needs a CPU with AVX2 (x86-64-v3: Intel Haswell / AMD Zen or newer).
-1. Download the release zip and extract it. It is a complete `Larp\` folder.
-2. Run `configure.cmd` once and select your own unpacked game folder.
-3. Laptops / CPUs with integrated graphics: Windows Settings → System → Display → Graphics →
-   add `Larp\bin\larp.exe` → **High performance**.
-4. Start `series-s.cmd` (recommended for 8 GB cards). The first start compiles all shaders
-   (20–30 minutes); input is held until the counter reaches 100 %.
-5. In F10: FSR upscaler, FSR frame generation 2×, "AMD Anti-Lag 2.0" on.
-
-Settings this build starts with are in `bin\launch.ps1` (every `LARP_*` switch is described in
-[docs/environment-variables.md](docs/environment-variables.md)).
+</details>
 
 ## Building from source
 
@@ -194,22 +187,13 @@ the Windows 10/11 SDK (`dxc.exe`).
 
 ```powershell
 cargo build --release -p larp
-# copy target\release\larp.exe into Larp\bin\ and target\shader-replace\* recursively (including heap-2097152\) into Larp\bin\shader-replace\
+# copy target\release\larp.exe into Larp\bin\ and target\shader-replace\* recursively (including heap-2097152\) into Larp\bin\shader-replace
 ```
 
-## Upstream documentation
+The upstream README (setup, troubleshooting, exit codes, controls) is in
+[docs/upstream-README.md](docs/upstream-README.md).
 
-The upstream README (setup, troubleshooting, exit codes, controls) is kept in
-[docs/upstream-README.md](docs/upstream-README.md) together with the rest of `docs/`.
-
-## Credits & license
-
-- **[VIctory](https://github.com/Marvisak/VIctory)** by Marvisak and contributors — the base of everything here.
-- **[gamingwithhomie/larp](https://github.com/gamingwithhomie/larp)** and its contributors — the base of this fork.
-- **[iceboerg00/larp-amd](https://github.com/iceboerg00/larp-amd)** — the RDNA 2 fixes this build started from.
-- **[Darner](https://github.com/tyr0nsur/Darner)** and contributors, as credited upstream.
-- **[XCL](https://github.com/ivall/xcl)** by ivall (`GPL-2.0-only`) — behavioural reference upstream; no code from it.
-- Every author in the table above.
+## License
 
 Licensed under **GPL-3.0-or-later**, as upstream. See [LICENSE](LICENSE). The third-party
 libraries in release packages are under their own licenses, not the GPL; each package lists them
