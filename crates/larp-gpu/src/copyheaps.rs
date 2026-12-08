@@ -53,9 +53,13 @@ impl Cutter {
     /// The offset of a copy of `size` bytes in the heap, from where the
     /// last copy ended; `None` where it does not fit (a new heap is due).
     fn cut(&mut self, size: u64) -> Option<u64> {
+        // Bounded before rounding: a size near `u64::MAX` would overflow.
+        if size > MOST {
+            return None;
+        }
         let size = size.max(1).next_multiple_of(STEP);
         let at = self.used;
-        if size > MOST || at + size > SLAB {
+        if at + size > SLAB {
             return None;
         }
         self.used = at + size;
@@ -63,10 +67,13 @@ impl Cutter {
     }
 }
 
-/// Whether a copy of `size` bytes is one to pack.
+/// Whether a copy of `size` bytes is one to pack. `MOST` is on a step, so a
+/// size up to it stays up to it once rounded; nothing is rounded here, so a
+/// size near `u64::MAX` cannot overflow.
 fn packed(size: u64) -> bool {
-    size.max(1).next_multiple_of(STEP) <= MOST
+    size <= MOST
 }
+const _: () = assert!(MOST % STEP == 0);
 
 /// The heap being filled.
 struct Filling {
@@ -193,5 +200,19 @@ mod tests {
         assert!(!packed(SLAB));
         assert!(!packed(16 << 20));
         assert_eq!(Cutter::default().cut(SLAB), None);
+    }
+
+    #[test]
+    fn sizes_near_the_largest_u64_are_refused_without_overflow() {
+        // Rounding these up to 64 KiB would overflow (the second is the
+        // first that does; the third is the last step below it).
+        for size in [u64::MAX, u64::MAX - K64 + 2, u64::MAX - K64 + 1] {
+            assert!(!packed(size), "{size:#x}");
+            assert_eq!(Cutter::default().cut(size), None, "{size:#x}");
+            let mut c = Cutter::default();
+            assert_eq!(c.cut(K64), Some(0));
+            assert_eq!(c.cut(size), None, "{size:#x}");
+            assert_eq!(c.cut(K64), Some(K64), "a refused size leaves the heap as it was");
+        }
     }
 }
