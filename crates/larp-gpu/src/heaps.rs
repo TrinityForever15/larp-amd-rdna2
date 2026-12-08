@@ -518,7 +518,7 @@ pub(crate) fn trim_empty() -> (usize, u64) {
     {
         let mut pools = pools();
         for (kind, pool) in pools.iter_mut().enumerate() {
-            let place = if kind == Kind::Card as usize {
+            let place = if kind == Kind::Card as usize || kind == Kind::CardTiles as usize {
                 crate::hostmem::Place::Card
             } else {
                 crate::hostmem::Place::Pc
@@ -533,12 +533,14 @@ pub(crate) fn trim_empty() -> (usize, u64) {
         }
     }
     let count = released.len();
+    let mut bytes = 0;
     for (place, h) in released {
-        crate::hostmem::heap_of_pieces_gone(place, HEAP);
+        bytes += h.size;
+        crate::hostmem::heap_of_pieces_gone(place, h.size);
         COUNT[3].fetch_add(1, Ordering::Relaxed);
         drop(h);
     }
-    (count, count as u64 * HEAP)
+    (count, bytes)
 }
 
 #[cfg(test)]

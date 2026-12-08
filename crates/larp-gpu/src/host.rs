@@ -14818,8 +14818,6 @@ impl Host {
         match made.as_ref().ok().and(heap) {
             Some(heap) => {
                 crate::hostmem::heap(pool, &heap);
-                // As the shader-writable buffers placed in it would be, committed.
-                crate::residency::set_heap(&self.device, &heap, crate::residency::Priority::Elevated);
                 Some(heap)
             }
             None => {

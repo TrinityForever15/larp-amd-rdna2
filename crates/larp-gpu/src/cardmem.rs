@@ -484,10 +484,10 @@ mod tests {
         let gb = |n: u64| n << 30;
         // An 8 GB AMD card (a budget of about 6.5 to 7.4 GB): packed.
         assert!(packs_on(true, gb(6) + (512 << 20)));
-        assert!(packs_on(true, gb(10) - 1));
-        // A larger AMD card, and any other vendor's: as before.
-        assert!(!packs_on(true, gb(10)));
-        assert!(!packs_on(true, gb(15)));
+        assert!(packs_on(true, super::SHARE_UNDER - 1));
+        // A larger AMD card (this fork's bound, SHARE_UNDER), and any other vendor's: as before.
+        assert!(!packs_on(true, super::SHARE_UNDER));
+        assert!(!packs_on(true, gb(24)));
         assert!(!packs_on(false, gb(6)));
         assert!(!packs_on(false, gb(23)));
     }
