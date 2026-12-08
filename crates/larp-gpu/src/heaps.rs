@@ -510,3 +510,43 @@ pub(crate) fn counts() -> [u64; 5] {
         COUNT[3].load(Ordering::Relaxed),
     ]
 }
+
+/// Releases every empty heap across all buffer pools instead of retaining one
+/// spare empty heap per kind (used under DXGI over-budget VRAM pressure).
+pub(crate) fn trim_empty() -> (usize, u64) {
+    let mut released = Vec::new();
+    {
+        let mut pools = pools();
+        for (kind, pool) in pools.iter_mut().enumerate() {
+            let place = if kind == Kind::Card as usize {
+                crate::hostmem::Place::Card
+            } else {
+                crate::hostmem::Place::Pc
+            };
+            for slot in &mut pool.heaps {
+                if slot.as_ref().is_some_and(Heap::empty)
+                    && let Some(h) = slot.take()
+                {
+                    released.push((place, h));
+                }
+            }
+        }
+    }
+    let count = released.len();
+    for (place, h) in released {
+        crate::hostmem::heap_of_pieces_gone(place, HEAP);
+        COUNT[3].fetch_add(1, Ordering::Relaxed);
+        drop(h);
+    }
+    (count, count as u64 * HEAP)
+}
+
+#[cfg(test)]
+mod trim_tests {
+    use super::trim_empty;
+
+    #[test]
+    fn trim_empty_is_safe_on_empty_pools() {
+        assert_eq!(trim_empty(), (0, 0));
+    }
+}

@@ -855,6 +855,42 @@ fn sweep() {
     crate::copyslab::trim_idle();
     crate::heapfeed::trim_idle();
     trim_card_work(now);
+    trim_empty_heaps_over_budget(now);
+}
+
+/// `LARP_OVERBUDGET_RECLAIM=1` (opt-in; part of larpcity#2712): while the
+/// card's use is above its DXGI budget, the buffer pools give back every
+/// empty heap instead of keeping one spare per kind, at most every 5 s. The
+/// rest of #2712 is here already: kept mips leave by the budget
+/// (`crate::mips`), spare scratch by the target ([`trim_spare`]).
+fn trim_empty_heaps_over_budget(now: u64) {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let on = *ON.get_or_init(|| {
+        let on = std::env::var("LARP_OVERBUDGET_RECLAIM").is_ok_and(|v| matches!(v.trim(), "1" | "on" | "true" | "yes"));
+        tracing::info!(on, "card memory: empty buffer-pool heaps given back over the budget (LARP_OVERBUDGET_RECLAIM)");
+        on
+    });
+    if !on {
+        return;
+    }
+    let Some(f) = crate::cardmem::figures() else { return };
+    if f.budget == 0 || f.used <= f.budget {
+        return;
+    }
+    static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    if now < LAST.load(Ordering::Relaxed) + 5_000 {
+        return;
+    }
+    LAST.store(now, Ordering::Relaxed);
+    let (heaps, bytes) = crate::heaps::trim_empty();
+    if heaps > 0 {
+        tracing::info!(
+            "card memory: over the budget, {heaps} empty pool heaps given back ({} MB); used {} / budget {} MB",
+            bytes >> 20,
+            f.used >> 20,
+            f.budget >> 20
+        );
+    }
 }
 
 /// The number of the last submission finished (waited for, or landed).
