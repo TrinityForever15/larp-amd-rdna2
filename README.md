@@ -29,7 +29,8 @@ Series S profile, 1080p, FSR Quality + FSR frame generation 2×. Fixed save poin
 
 | Release | Average | Median frame | 99th percentile | Notes |
 |---|---|---|---|---|
-| **1.3.1** | **34.2 fps** | 28.9 ms | 31.6 ms | Ray tracing off, the new default; measured on our local build (same fix, later commits) |
+| **1.4.0** | **36.7 fps** | **27.4 ms** | **29.7 ms** | Ray tracing off; "Volumetric full resolution" on; card memory 6,054 MB. The game spawned elsewhere, so the window started once we stood at the save point (172 s after entering the world) |
+| 1.3.1 | 34.2 fps | 28.9 ms | 31.6 ms | Ray tracing off, "Volumetric full resolution" off; measured on our local build (same fix, later commits) |
 | 1.3 | 30.8 fps | 32.5 ms | 35.9 ms | Ray tracing on |
 
 **1.4.0** (current), **driving** the same route, 90 s window 30 s after entering the world, one run each,
