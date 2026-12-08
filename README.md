@@ -29,7 +29,8 @@ Series S profile, 1080p, FSR Quality + FSR frame generation 2×. Fixed save poin
 
 | Release | Average | Median frame | 99th percentile | Notes |
 |---|---|---|---|---|
-| **1.4.0** | **36.7 fps** | **27.4 ms** | **29.7 ms** | Ray tracing off; "Volumetric full resolution" on; card memory 6,054 MB. The game spawned elsewhere, so the window started once we stood at the save point (172 s after entering the world) |
+| **1.4.0 + recommended settings** | **38.8 fps** | **25.8 ms** | **28.2 ms** | Same save point, same settings plus the [recommended graphics settings](#recommended-graphics-settings-for-8-gb-cards) below; card memory 5,950 MB, about 20 % fewer draws per frame |
+| 1.4.0 | 36.7 fps | 27.4 ms | 29.7 ms | Ray tracing off; "Volumetric full resolution" on; card memory 6,054 MB. The game spawned elsewhere, so the window started once we stood at the save point (172 s after entering the world) |
 | 1.3.1 | 34.2 fps | 28.9 ms | 31.6 ms | Ray tracing off, "Volumetric full resolution" off; measured on our local build (same fix, later commits) |
 | 1.3 | 30.8 fps | 32.5 ms | 35.9 ms | Ray tracing on |
 
@@ -49,6 +50,36 @@ Earlier, in other scenes: 1.2 measured 29.2–31.1 fps (+1.6 to +2.3 fps over 1.
 space from 685 MB to 368 MB; 1.0 had 1 % lows of 112 ms and frames up to 434 ms. Other cards are
 best effort: reports are welcome in Issues (attach `larp zip-logs` output, which strips your user
 name).
+
+### Recommended graphics settings for 8 GB cards
+
+These lower detail the game draws far away and in water, particles, vegetation and textures, and
+leave resolution, FSR, frame generation and "Volumetric full resolution" as they are. Standing at
+the save point above they took 1.4.0 from 36.7 to 38.8 fps (99th percentile 29.7 to 28.2 ms) and
+card memory from 6,054 to 5,950 MB, with the GPU still about 98 % busy. One run each. Distant
+detail and water look simpler; we found the picture acceptable.
+
+Set them in F10, or with the game closed edit `data\<title id>\settings.ini` in the package folder,
+under `[untested]` (back the file up first):
+
+| Setting | Value | Setting | Value |
+|---|---|---|---|
+| `lod_scale` | `0.25` | `water_quality` | `low` |
+| `grass_lod` | `0.25` | `water_lighting_quality` | `low` |
+| `small_cull_threshold` | `4` | `water_reflection_ssr` | `off` |
+| `decoration_resolution_shift` | `3` | `water_simulation_quality` | `low` |
+| `tree_quality` | `low` | `water_surface_wave_sim_quality` | `low` |
+| `imposter_quality` | `low` | `deepsurface_quality` | `low` |
+| `vehicle_hd_count` | `0` | `particle_quality` | `low` |
+| `ped_max_texture_quality` | `low` | `volumetrics_quality` | `low` |
+| `ped_prop_max_texture_quality` | `low` | `timecycle_quality` | `low` |
+| `weapon_max_texture_quality` | `low` | `pom_quality` | `low` |
+| `hair_gpu_memory_budget` | `low` | `directional_screen_space_shadow_quality` | `0` |
+| `fur_display_quality` | `low` | `world_height_shadow_quality` | `0` |
+| `map_msaa` | `off` | | |
+
+Keep "Volumetric full resolution" on: it is what removes the pink/blue fringes, and the numbers
+above include its cost. To undo, set the values back to `default`.
 
 ## Quick start
 
