@@ -79,6 +79,12 @@ $env:LARP_DENORMALS = 'keep'
 # Memory & audio stability (#468 orphaned numbered copies, 69d088d APU working-set lock):
 $env:LARP_MEMORY_ORPHANS = '1'
 $env:LARP_AUDIO_LOCK = '1'
+# 1.4.0, measured on an RX 6650 XT (8 GB) driving the same route (see the README):
+# native SM 6.2 FP16 shader math (#759) on cards that report 16-bit shader ops;
+# empty buffer-pool heaps handed back while the card is over its memory budget (#2712, pools part).
+# Small host copies share heaps on AMD cards by default (#1717 LARP_OWNED_SLAB, #3169 LARP_PACK_COPIES).
+$env:LARP_NATIVE_FP16 = '1'
+$env:LARP_OVERBUDGET_RECLAIM = '1'
 # Opt-in, not on by default: skip host lists with nothing for the card (ReVictory-RDNA3#95; our
 # must_run fix), and read-only root CBVs/SRVs static while set (OceanDrive 4a03cec; every pipeline
 # compiles again the first time, not tested in game yet):

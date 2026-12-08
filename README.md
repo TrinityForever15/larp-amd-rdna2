@@ -29,8 +29,20 @@ Series S profile, 1080p, FSR Quality + FSR frame generation 2×. Fixed save poin
 
 | Release | Average | Median frame | 99th percentile | Notes |
 |---|---|---|---|---|
-| **1.3.1** (current) | **34.2 fps** | 28.9 ms | 31.6 ms | Ray tracing off, the new default; measured on our local build (same fix, later commits) |
+| **1.3.1** | **34.2 fps** | 28.9 ms | 31.6 ms | Ray tracing off, the new default; measured on our local build (same fix, later commits) |
 | 1.3 | 30.8 fps | 32.5 ms | 35.9 ms | Ray tracing on |
+
+**1.4.0** (current), **driving** the same route, 90 s window 30 s after entering the world, one run each,
+ray tracing off. Card memory is the game's own use from Windows' GPU counters.
+
+| Build | Average | 99th percentile | Worst frame | Card memory | Notes |
+|---|---|---|---|---|---|
+| **1.4.0** | **32.0 fps** | **37.7 ms** | **69 ms** | **6,210 MB** | Native FP16 shaders, VRAM fixes; "Volumetric full resolution" on |
+| Previous base | 30.1 fps | 46.0 ms | 875 ms | 6,885 MB | 1.3.1 plus the 12 upstream ports that ship in 1.4.0 |
+
+The 1.4.0 run kept the game's memory use under Windows' budget for the card (about 6.2 GB of a
+6.7 GB budget); the previous base went over it. A driven route is not exactly repeatable: the 1.4.0
+run drew fewer objects per frame (about 6,800 against 9,400), which accounts for part of the gain.
 
 Earlier, in other scenes: 1.2 measured 29.2–31.1 fps (+1.6 to +2.3 fps over 1.1) and cut free heap
 space from 685 MB to 368 MB; 1.0 had 1 % lows of 112 ms and frames up to 434 ms. Other cards are
@@ -62,7 +74,14 @@ Our own fixes, on top of the ports credited below:
   panels are composed over real and generated frames.
 - **RDNA 2 crashes (`0x887A0006`)**: first cutscene
   ([larp-amd#13](https://github.com/iceboerg00/larp-amd/issues/13)) and the hang with ray tracing off.
-- **8 GB VRAM**: smaller copy slabs when memory is tight, capped spare texture-pool blocks.
+- **8 GB VRAM**: smaller copy slabs when memory is tight, capped spare texture-pool blocks; since
+  1.4.0, small host copies share heaps (#1717, #3169) and empty pool heaps are handed back while the
+  card is over its budget (part of #2712, `LARP_OVERBUDGET_RECLAIM`).
+- **Native FP16 shader math** (#759, `LARP_NATIVE_FP16=1` in `launch.ps1`) on cards that report
+  16-bit shader ops. Set it to `0` if you see new artefacts.
+- **Pink/blue fringes** around water behind foliage, fences or people
+  ([larp#577](https://github.com/larpcity/larp/issues/577)): F10 → "Volumetric full resolution" →
+  on. It cleared them on our RX 6650 XT.
 - **RDNA 2 defaults**: three upstream ports that measured slower here are opt-in
   (`LARP_UNIFORM_LOADS=1`, `LARP_KEPT_SWEEP=1`, audio FTZ/DAZ), as is the empty host-list skip
   (`LARP_SKIP_EMPTY_LISTS=1`).
@@ -174,6 +193,21 @@ with no code from it.
 | [ReTerryDavis/ReVIctory#113](https://github.com/ReTerryDavis/ReVIctory/pull/113) | SovietBearz0r | Opt-in RAGE 9 shadow/LOD switches |
 | [ReTerryDavis/ReVIctory](https://github.com/ReTerryDavis/ReVIctory) | ReVIctory contributors | `LARP_VIGNETTE=0` (post-FX vignette) |
 | [wizard369op/wizardslop `e32cea6`](https://github.com/wizard369op/wizardslop/commit/e32cea6) | wizard369op | RDNA 2: first-lane heap reads in pixel programs only |
+| larpcity/larp #1165 (closed, `596c4f63`), parts 1 and 3 | professional-pussy-eater | Cross-queue fence waits ordered on the host GPU timeline (`LARP_FENCE_GPU_ORDER`), 4-row texture detiling, failing HRESULT on a timed-out null-event wait |
+| [larpcity/larp#1509](https://github.com/larpcity/larp/pull/1509), [#1511](https://github.com/larpcity/larp/pull/1511) | yarraklar | Coalesced `rawBufferLoad.f32`, bounded `UMin` folds; fewer `v_mul_legacy_f32` zero guards |
+| [larpcity/larp#759](https://github.com/larpcity/larp/pull/759) | ExzoTikStyle | Native SM 6.2 FP16 lowering where the card supports it (`LARP_NATIVE_FP16`) |
+| [larpcity/larp#1717](https://github.com/larpcity/larp/pull/1717) | eipastel | Small GPU-owned host copies in shared heaps (`LARP_OWNED_SLAB`) |
+| [larpcity/larp#3169](https://github.com/larpcity/larp/pull/3169) | Kicsizee | Small host copies packed four to a 256 KiB heap on AMD (`LARP_PACK_COPIES`) |
+| [larpcity/larp#2712](https://github.com/larpcity/larp/pull/2712) (pools part) | huangzhuoyue | Empty pool heaps handed back over the card's budget (`LARP_OVERBUDGET_RECLAIM`) |
+| [larpcity/larp#1000](https://github.com/larpcity/larp/pull/1000) | ambrosia-works | F9 memory row reads private bytes |
+| [larpcity/larp#1329](https://github.com/larpcity/larp/pull/1329) | ZOThings | Swap chain made again when its window is destroyed |
+| [larpcity/larp#1492](https://github.com/larpcity/larp/pull/1492) | smacket-dev | Queue suspend/resume answered |
+| [larpcity/larp#1070](https://github.com/larpcity/larp/pull/1070) | biega-dev | Last writer kept for repeated identical copy spans |
+| [larpcity/larp#1200](https://github.com/larpcity/larp/pull/1200), [#1596](https://github.com/larpcity/larp/pull/1596), [#1602](https://github.com/larpcity/larp/pull/1602), [#1587](https://github.com/larpcity/larp/pull/1587) | eyyun | Idle query mutex skip; title views seqlock; heap feed coalescing; watch fast paths |
+| [larpcity/larp#1277](https://github.com/larpcity/larp/pull/1277), [#1640](https://github.com/larpcity/larp/pull/1640) | Bud-Open, hederbrian | Quad mask pipeline variants never hold the frame |
+| [larpcity/larp#1662](https://github.com/larpcity/larp/pull/1662) | vanya890 | Mip detile scratch reused across slices |
+| [larpcity/larp#983](https://github.com/larpcity/larp/pull/983) | Kal0s-design | Menu-changed settings keep their inline comment |
+| [SpaYco/OceanDrive](https://oceanport.site/SpaYco/OceanDrive) (`ae7291a`) | SpaYco | RT shadow controls in the F10 Picture tab |
 
 The commit that brought each change in names the pull request it came from. Upstream authorship
 is kept in the git history.
